@@ -4005,6 +4005,155 @@ func TestDecompress_HardenedFlagsDiagnosticsOverflowLrzAndSplitWriter(t *testing
 	})
 }
 
+func stripTestANSI(s string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';') {
+				j++
+			}
+			if j < len(s) && s[j] == 'm' {
+				i = j
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+	}
+	return out.String()
+}
+
+func captureDecompressStderr(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	oldStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+
+	runErr := fn()
+
+	_ = w.Close()
+	os.Stderr = oldStderr
+
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+	return stripTestANSI(buf.String()), runErr
+}
+
+func TestDecompressLogsShowDestination(t *testing.T) {
+	if !hasTool("pigz") && !hasTool("gzip") {
+		t.Skip("gzip/pigz tool not available")
+	}
+
+	makeSampleGz := func(t *testing.T, srcName, content, gzPath string) string {
+		t.Helper()
+		srcDir := t.TempDir()
+		srcPath := filepath.Join(srcDir, srcName)
+		if err := os.WriteFile(srcPath, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		makeGz(t, srcPath, gzPath)
+		return gzPath
+	}
+
+	tests := []struct {
+		name           string
+		setup          func(t *testing.T) ([]string, DecompressOptions, []string)
+		wantReportHdr  string
+	}{
+		{
+			name: "single file with explicit OutputDir trailing slash shows cleaned destination in log and report",
+			setup: func(t *testing.T) ([]string, DecompressOptions, []string) {
+				tmpDir := t.TempDir()
+				gz := makeSampleGz(t, "movie.txt", "endgame stream content", filepath.Join(tmpDir, "movie.txt.gz"))
+				rawOut := filepath.Join(tmpDir, "Movies", "Avengers Endgame") + string(filepath.Separator)
+				cleanOut := filepath.Clean(rawOut)
+				want := []string{
+					"Descomprimiendo: " + gz + " → " + cleanOut,
+					"Destino:               " + cleanOut,
+				}
+				return []string{gz}, DecompressOptions{OutputDir: rawOut, Force: true, KeepOrig: true}, want
+			},
+			wantReportHdr: "=== Reporte de Descompresión ===",
+		},
+		{
+			name: "single file without OutputDir inside _parts dir resolves parent destination",
+			setup: func(t *testing.T) ([]string, DecompressOptions, []string) {
+				tmpDir := t.TempDir()
+				partsDir := filepath.Join(tmpDir, "bundle_parts")
+				if err := os.MkdirAll(partsDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				gz := makeSampleGz(t, "clip.txt", "split parent destination", filepath.Join(partsDir, "clip.txt.gz"))
+				cleanOut := filepath.Clean(tmpDir)
+				want := []string{
+					"Descomprimiendo: " + gz + " → " + cleanOut,
+					"Destino:               " + cleanOut,
+				}
+				return []string{gz}, DecompressOptions{Force: true, KeepOrig: true}, want
+			},
+			wantReportHdr: "=== Reporte de Descompresión ===",
+		},
+		{
+			name: "parallel batch shows destination in header and parallel report",
+			setup: func(t *testing.T) ([]string, DecompressOptions, []string) {
+				tmpDir := t.TempDir()
+				gz1 := makeSampleGz(t, "one.txt", "first parallel item", filepath.Join(tmpDir, "one.txt.gz"))
+				gz2 := makeSampleGz(t, "two.txt", "second parallel item", filepath.Join(tmpDir, "two.txt.gz"))
+				outDir := filepath.Join(tmpDir, "dest") + string(filepath.Separator)
+				cleanOut := filepath.Clean(outDir)
+				want := []string{
+					"Descomprimiendo 2 archivo(s) en paralelo...",
+					"  Destino: " + cleanOut,
+					"Descomprimiendo: " + gz1 + " → " + cleanOut,
+					"Descomprimiendo: " + gz2 + " → " + cleanOut,
+					"Destino:               " + cleanOut,
+				}
+				return []string{gz1, gz2}, DecompressOptions{OutputDir: outDir, Force: true, KeepOrig: true}, want
+			},
+			wantReportHdr: "=== Reporte de Descompresión Paralela ===",
+		},
+		{
+			name: "dry run shows resolved destination",
+			setup: func(t *testing.T) ([]string, DecompressOptions, []string) {
+				tmpDir := t.TempDir()
+				gz := filepath.Join(tmpDir, "preview.rar")
+				rawOut := filepath.Join(tmpDir, "Target") + string(filepath.Separator)
+				cleanOut := filepath.Clean(rawOut)
+				want := []string{
+					"[Simulacro] Descomprimiendo: " + gz + " → " + cleanOut,
+				}
+				return []string{gz}, DecompressOptions{OutputDir: rawOut, DryRun: true}, want
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files, opts, wants := tt.setup(t)
+			output, err := captureDecompressStderr(t, func() error {
+				return DoDecompress(files, opts)
+			})
+			if err != nil {
+				t.Fatalf("DoDecompress failed: %v\nOutput:\n%s", err, output)
+			}
+			if tt.wantReportHdr != "" && !strings.Contains(output, tt.wantReportHdr) {
+				t.Errorf("missing report header %q in output:\n%s", tt.wantReportHdr, output)
+			}
+			for _, w := range wants {
+				if !strings.Contains(output, w) {
+					t.Errorf("output missing expected substring %q.\nFull output:\n%s", w, output)
+				}
+			}
+		})
+	}
+}
+
+
 
 
 

@@ -119,7 +119,8 @@ func DoDecompress(files []string, opts DecompressOptions) error {
 
 	if opts.DryRun {
 		for _, file := range files {
-			WriteLogf("%s[Simulacro] Descomprimiendo: %s%s\n", Blue, file, NC)
+			targetDir := filepath.Clean(ResolveDecompressDir(file, opts.OutputDir))
+			WriteLogf("%s[Simulacro] Descomprimiendo: %s → %s%s\n", Blue, file, targetDir, NC)
 		}
 		return nil
 	}
@@ -464,7 +465,9 @@ func decompressBatch(files []string, archiveSizes map[string]int64, opts Decompr
 			preAlloc = AllocateThreadsProportionalWithCaps(sizesSlice, totalCores, 1, caps)
 		}
 
+		batchDir := filepath.Clean(ResolveDecompressDir(files[0], opts.OutputDir))
 		WriteLogf("%sDescomprimiendo %d archivo(s) en paralelo...%s\n", Bold, len(files), NC)
+		WriteLogf("  Destino: %s%s%s\n", Yellow, batchDir, NC)
 		WriteLogf("  Hilos: %d total (distribución adaptativa LPT)\n\n", totalCores)
 
 		pt.Start()
@@ -529,6 +532,7 @@ func decompressBatch(files []string, archiveSizes map[string]int64, opts Decompr
 
 		WriteLogf("\n")
 		WriteLogf("%s=== Reporte de Descompresión Paralela ===%s\n", Green, NC)
+		WriteLogf("%sDestino:%s               %s%s%s\n", Blue, NC, Yellow, batchDir, NC)
 		WriteLogf("%sArchivos:%s              %s%d%s\n", Blue, NC, Bold, len(files), NC)
 		WriteLogf("%sTamaño Comprimido:%s     %s%s%s\n", Blue, NC, Red, FormatSize(totalCompressed), NC)
 		WriteLogf("%sTamaño Descomprimido:%s  %s%s%s\n", Blue, NC, Green, FormatSize(totalUncompressed), NC)
@@ -986,10 +990,10 @@ func decompressFile(file string, opts DecompressOptions, fp *FileProgress) error
 		opts.Password = resolvedPass
 	}
 
-	startTime := time.Now()
-	WriteLogf("%s%s%s\n", Bold, file, NC)
-
 	dir := ResolveDecompressDir(file, opts.OutputDir)
+	displayDir := filepath.Clean(dir)
+	startTime := time.Now()
+	WriteLogf("%sDescomprimiendo:%s %s %s→%s %s%s%s\n", Bold, NC, file, Blue, NC, Yellow, displayDir, NC)
 
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("Error creando directorio de salida: %w", err)
@@ -1142,15 +1146,16 @@ func decompressFile(file string, opts DecompressOptions, fp *FileProgress) error
 	if !opts.QuietReport {
 		var report strings.Builder
 		fmt.Fprintf(&report, "\n%s=== Reporte de Descompresión ===%s\n", Green, NC)
-		fmt.Fprintf(&report, "%sArchivo Origen:%s     %s%s%s\n", Blue, NC, Yellow, file, NC)
-		fmt.Fprintf(&report, "%sTamaño Comprimido:%s  %s%s%s\n", Blue, NC, Red, FormatSize(compressedSize), NC)
-		fmt.Fprintf(&report, "%sTamaño Descomprimido:%s %s%s%s\n", Blue, NC, Green, FormatSize(uncompressedSize), NC)
-		fmt.Fprintf(&report, "%sTiempo:%s             %s%v%s\n", Blue, NC, Bold, elapsed.Round(time.Second), NC)
-		fmt.Fprintf(&report, "%sHilos utilizados:%s   %s%d%s\n", Blue, NC, Bold, effectiveThreads(file, opts.ThreadLimit), NC)
+		fmt.Fprintf(&report, "%sArchivo Origen:%s        %s%s%s\n", Blue, NC, Yellow, file, NC)
+		fmt.Fprintf(&report, "%sDestino:%s               %s%s%s\n", Blue, NC, Yellow, displayDir, NC)
+		fmt.Fprintf(&report, "%sTamaño Comprimido:%s     %s%s%s\n", Blue, NC, Red, FormatSize(compressedSize), NC)
+		fmt.Fprintf(&report, "%sTamaño Descomprimido:%s  %s%s%s\n", Blue, NC, Green, FormatSize(uncompressedSize), NC)
+		fmt.Fprintf(&report, "%sTiempo:%s                %s%v%s\n", Blue, NC, Bold, elapsed.Round(time.Second), NC)
+		fmt.Fprintf(&report, "%sHilos utilizados:%s      %s%d%s\n", Blue, NC, Bold, effectiveThreads(file, opts.ThreadLimit), NC)
 		if len(parts) > 1 {
-			fmt.Fprintf(&report, "%sPorciones:%s          %s%d / %d partes%s\n", Blue, NC, Bold, len(parts), len(parts), NC)
+			fmt.Fprintf(&report, "%sPorciones:%s             %s%d / %d partes%s\n", Blue, NC, Bold, len(parts), len(parts), NC)
 		}
-		fmt.Fprintf(&report, "%s=============================%s\n", Green, NC)
+		fmt.Fprintf(&report, "%s================================%s\n", Green, NC)
 		WriteLog(report.String())
 	}
 

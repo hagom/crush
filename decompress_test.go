@@ -4153,6 +4153,48 @@ func TestDecompressLogsShowDestination(t *testing.T) {
 	}
 }
 
+func TestDecompressProgressShowsDestination(t *testing.T) {
+	if !hasTool("pigz") && !hasTool("gzip") {
+		t.Skip("gzip/pigz tool not available")
+	}
+
+	origW := getTerminalWidth
+	defer func() { getTerminalWidth = origW }()
+	getTerminalWidth = func() int { return 0 }
+
+	tmpDir := t.TempDir()
+	srcPath := filepath.Join(tmpDir, "payload.txt")
+	if err := os.WriteFile(srcPath, []byte("live progress destination check"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gzPath := filepath.Join(tmpDir, "payload.txt.gz")
+	makeGz(t, srcPath, gzPath)
+
+	rawOut := filepath.Join(tmpDir, "Extracted Movies") + string(filepath.Separator)
+	cleanOut := filepath.Clean(rawOut)
+
+	var progBuf bytes.Buffer
+	pt := NewProgressTracker(100, 1)
+	pt.writer = &progBuf
+	pt.stderrIsTTY = true
+
+	if err := DoDecompress([]string{gzPath}, DecompressOptions{
+		OutputDir: rawOut,
+		Force:     true,
+		KeepOrig:  true,
+		Progress:  pt,
+	}); err != nil {
+		t.Fatalf("DoDecompress failed: %v", err)
+	}
+
+	pt.render()
+	rendered := stripTestANSI(progBuf.String())
+	if !strings.Contains(rendered, "Destino: "+cleanOut) {
+		t.Errorf("live progress screen missing %q.\nRendered:\n%s", "Destino: "+cleanOut, rendered)
+	}
+}
+
+
 
 
 

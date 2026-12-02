@@ -341,6 +341,8 @@ func decompressBatch(files []string, archiveSizes map[string]int64, opts Decompr
 		return 0, 0
 	}
 
+	batchDir := filepath.Clean(ResolveDecompressDir(files[0], opts.OutputDir))
+
 	var totalSize int64
 	for _, f := range files {
 		totalSize += archiveSizes[f]
@@ -367,6 +369,7 @@ func decompressBatch(files []string, archiveSizes map[string]int64, opts Decompr
 		}
 		fps[i].SetStatus("waiting")
 	}
+	pt.SetDestination(batchDir)
 	pt.SetFiles(fps)
 
 	var successes, errors int
@@ -465,7 +468,6 @@ func decompressBatch(files []string, archiveSizes map[string]int64, opts Decompr
 			preAlloc = AllocateThreadsProportionalWithCaps(sizesSlice, totalCores, 1, caps)
 		}
 
-		batchDir := filepath.Clean(ResolveDecompressDir(files[0], opts.OutputDir))
 		WriteLogf("%sDescomprimiendo %d archivo(s) en paralelo...%s\n", Bold, len(files), NC)
 		WriteLogf("  Destino: %s%s%s\n", Yellow, batchDir, NC)
 		WriteLogf("  Hilos: %d total (distribución adaptativa LPT)\n\n", totalCores)

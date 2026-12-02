@@ -4144,6 +4144,169 @@ func TestRunAsyncPipePair(t *testing.T) {
 	}
 }
 
+func TestTruncateMiddleRunesAndDestinationLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		maxRunes int
+		want     string
+	}{
+		{
+			name:     "zero limit keeps full path",
+			input:    "/baul/Videos/Peliculas/Avengers Endgame encore",
+			maxRunes: 0,
+			want:     "/baul/Videos/Peliculas/Avengers Endgame encore",
+		},
+		{
+			name:     "negative limit keeps full path",
+			input:    "/tmp/out",
+			maxRunes: -5,
+			want:     "/tmp/out",
+		},
+		{
+			name:     "fits exactly stays unchanged",
+			input:    "/tmp/peliculas",
+			maxRunes: len([]rune("/tmp/peliculas")),
+			want:     "/tmp/peliculas",
+		},
+		{
+			name:     "long ASCII path truncated in middle preserves start and end",
+			input:    "/baul/Videos/Peliculas/Avengers Endgame encore",
+			maxRunes: 30,
+			want:     "/baul/Videos/...Endgame encore",
+		},
+		{
+			name:     "UTF-8 multibyte path preserves valid runes within limit",
+			input:    "/home/usuario/Música/Películas/Edición_Especial_4K",
+			maxRunes: 28,
+		},
+		{
+			name:     "tiny maxRunes <= 3 returns prefix safely",
+			input:    "/baul/Videos",
+			maxRunes: 2,
+			want:     "/b",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := truncateMiddleRunes(tt.input, tt.maxRunes)
+			if !utf8.ValidString(got) {
+				t.Fatalf("invalid UTF-8 output: %q", got)
+			}
+			if tt.want != "" && got != tt.want {
+				t.Errorf("truncateMiddleRunes(%q, %d) = %q, want %q", tt.input, tt.maxRunes, got, tt.want)
+			}
+			if tt.maxRunes > 0 && utf8.RuneCountInString(got) > tt.maxRunes {
+				t.Errorf("rune len %d exceeds maxRunes %d (%q)", utf8.RuneCountInString(got), tt.maxRunes, got)
+			}
+			if tt.maxRunes > 6 && utf8.RuneCountInString(tt.input) > tt.maxRunes {
+				if !strings.Contains(got, "...") {
+					t.Errorf("expected middle ellipsis in %q", got)
+				}
+			}
+		})
+	}
+
+	t.Run("formatDestinationLine stays within narrow terminal width", func(t *testing.T) {
+		dest := "/baul/Videos/Peliculas/Avengers Endgame encore"
+		line := formatDestinationLine(dest, 40)
+		plain := stripTestANSI(strings.TrimPrefix(line, "\r"))
+		if !strings.HasPrefix(plain, "Destino: ") {
+			t.Errorf("missing Destino prefix in %q", plain)
+		}
+		if utf8.RuneCountInString(plain) > 40 {
+			t.Errorf("formatted line width %d exceeds 40 cols: %q", utf8.RuneCountInString(plain), plain)
+		}
+	})
+}
+
+func TestProgressTrackerRenderWithDestination(t *testing.T) {
+	t.Run("renders Destino above global bar and tracks linesRendered accurately", func(t *testing.T) {
+		origW := getTerminalWidth
+		defer func() { getTerminalWidth = origW }()
+		getTerminalWidth = func() int { return 0 }
+
+		var buf bytes.Buffer
+		pt := NewProgressTracker(1000, 2)
+		pt.writer = &buf
+		pt.stderrIsTTY = true
+
+		dest := "/baul/Videos/Peliculas/Avengers Endgame encore"
+		pt.SetDestination(dest)
+
+		fp1 := &FileProgress{Name: "file1.bin", Size: 500}
+		fp2 := &FileProgress{Name: "file2.bin", Size: 500}
+		pt.SetFiles([]*FileProgress{fp1, fp2})
+
+		pt.render()
+		out1 := buf.String()
+		plainLines := strings.Split(stripTestANSI(strings.ReplaceAll(out1, "\033[K", "")), "\n")
+		if len(plainLines) < 5 {
+			t.Fatalf("expected at least 4 rendered lines, got %d: %q", len(plainLines), out1)
+		}
+		if strings.TrimSpace(strings.TrimPrefix(plainLines[0], "\r")) != "Destino: "+dest {
+			t.Errorf("first line = %q, want %q", plainLines[0], "Destino: "+dest)
+		}
+		if pt.linesRendered != 5 {
+			t.Errorf("pt.linesRendered = %d, want 5", pt.linesRendered)
+		}
+
+		buf.Reset()
+		pt.render()
+		out2 := buf.String()
+		if !strings.HasPrefix(out2, "\r\033[5A") {
+			t.Errorf("second render should move cursor up 5 lines (\\r\\033[5A), got prefix %q", out2[:min(12, len(out2))])
+		}
+
+		// Clearing destination reverts line count cleanly back to 4
+		buf.Reset()
+		pt.SetDestination("")
+		if pt.linesRendered != 0 {
+			t.Errorf("SetDestination should erase previous block cleanly, linesRendered = %d", pt.linesRendered)
+		}
+		pt.render()
+		out3 := buf.String()
+		buf.Reset()
+		pt.render()
+		out4 := buf.String()
+		if strings.Contains(out3, "Destino:") {
+			t.Errorf("cleared destination should not appear: %q", out3)
+		}
+		if !strings.HasPrefix(out4, "\r\033[4A") {
+			t.Errorf("render without destination should move cursor up 4 lines, got prefix %q", out4[:min(12, len(out4))])
+		}
+	})
+
+	t.Run("truncates destination line in narrow terminal during render", func(t *testing.T) {
+		origW := getTerminalWidth
+		defer func() { getTerminalWidth = origW }()
+		getTerminalWidth = func() int { return 36 }
+
+		var buf bytes.Buffer
+		pt := NewProgressTracker(100, 1)
+		pt.writer = &buf
+		pt.stderrIsTTY = true
+		pt.SetDestination("/home/usuario/Descargas/Peliculas_4K_Director_Cut/archivo_largo")
+
+		pt.render()
+		firstLine := strings.Split(stripTestANSI(strings.ReplaceAll(buf.String(), "\033[K", "")), "\n")[0]
+		firstLine = strings.TrimPrefix(firstLine, "\r")
+		if !strings.HasPrefix(firstLine, "Destino: ") || !strings.Contains(firstLine, "...") {
+			t.Errorf("expected truncated destination line with ellipsis, got %q", firstLine)
+		}
+		if utf8.RuneCountInString(firstLine) > 36 {
+			t.Errorf("line exceeded terminal width 36: len=%d (%q)", utf8.RuneCountInString(firstLine), firstLine)
+		}
+	})
+
+	t.Run("nil ProgressTracker SetDestination is safe", func(t *testing.T) {
+		var nilPT *ProgressTracker
+		nilPT.SetDestination("/tmp/nowhere")
+	})
+}
+
+
 
 
 

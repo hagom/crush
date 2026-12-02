@@ -1855,12 +1855,15 @@ func runWithProgress(cmd *exec.Cmd, pt *ProgressTracker, fileSize int64, fp *Fil
 	return augmentErr(cmd, cmd.Wait())
 }
 
+var getTerminalWidth = terminalWidthOS
+
 type ProgressTracker struct {
 	total         int64
 	current       atomic.Int64
 	filesTotal    int
 	filesDone     atomic.Int64
 	currentFile   atomic.Value
+	destination   string
 	startTime     time.Time
 	ticker        *time.Ticker
 	done          chan struct{}
@@ -1927,6 +1930,18 @@ func (pt *ProgressTracker) SetFiles(files []*FileProgress) {
 		pt.eraseBlock()
 	}
 	pt.files = cp
+	pt.renderMu.Unlock()
+}
+
+func (pt *ProgressTracker) SetDestination(dest string) {
+	if pt == nil {
+		return
+	}
+	pt.renderMu.Lock()
+	if pt.linesRendered > 0 {
+		pt.eraseBlock()
+	}
+	pt.destination = dest
 	pt.renderMu.Unlock()
 }
 
@@ -2091,6 +2106,12 @@ func (pt *ProgressTracker) render() {
 		fmt.Fprintf(w, "\r\033[%dA", pt.linesRendered)
 	}
 
+	extraLines := 0
+	if pt.destination != "" {
+		io.WriteString(w, formatDestinationLine(pt.destination, getTerminalWidth())+"\033[K\n")
+		extraLines = 1
+	}
+
 	io.WriteString(w, globalBarLine(globalPct, current, done, pt.filesTotal, pt.total, elapsed))
 	io.WriteString(w, "\033[K\n")
 
@@ -2100,10 +2121,41 @@ func (pt *ProgressTracker) render() {
 			pollFileProgress(fp)
 			io.WriteString(w, "\r"+fileLine(fp)+"\033[K\n")
 		}
-		pt.linesRendered = 2 + len(pt.files)
+		pt.linesRendered = extraLines + 2 + len(pt.files)
 	} else {
-		pt.linesRendered = 1
+		pt.linesRendered = extraLines + 1
 	}
+}
+
+func truncateMiddleRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	if maxRunes <= 6 {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	keep := maxRunes - 3
+	head := keep / 2
+	tail := keep - head
+	return string(runes[:head]) + "..." + string(runes[len(runes)-tail:])
+}
+
+func formatDestinationLine(dest string, maxCols int) string {
+	const prefix = "Destino: "
+	shown := dest
+	if maxCols > len(prefix) {
+		shown = truncateMiddleRunes(dest, maxCols-len(prefix))
+	} else if maxCols > 0 {
+		shown = truncateMiddleRunes(dest, maxCols)
+	}
+	return fmt.Sprintf("\r%sDestino:%s %s%s%s", Blue, NC, Yellow, shown, NC)
 }
 
 func (pt *ProgressTracker) renderFinal() {

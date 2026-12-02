@@ -26,3 +26,7 @@ func disableTerminalEchoOS(fd uintptr) (func(), error) {
 func splicePipe(r io.Reader, w io.Writer) (int64, error) {
 	return copyWithSplicePool(w, r)
 }
+
+func terminalWidthOS() int {
+	return 0
+}
